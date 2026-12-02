@@ -256,6 +256,25 @@ class ThinkFalseTests(unittest.TestCase):
         self.assertEqual(post.call_args.kwargs["json"].get("format"), "json")
 
 
+class KeepAliveTests(unittest.TestCase):
+    """CAMUS_KEEP_ALIVE -> keep_alive in generation payloads; absent when unset."""
+
+    def test_keep_alive_in_generation_payloads(self):
+        with mock.patch.object(cr, "KEEP_ALIVE", "30m"), \
+                mock.patch.object(cr.requests, "post", return_value=fake_response("hi")) as post:
+            list(cr.iter_chat([{"role": "user", "content": "x"}]))
+            cr.chat_once([{"role": "user", "content": "x"}])
+        self.assertEqual(post.call_args_list[0].kwargs["json"].get("keep_alive"), "30m")
+        self.assertEqual(post.call_args_list[1].kwargs["json"].get("keep_alive"), "30m")
+
+        with mock.patch.object(cr, "KEEP_ALIVE", None), \
+                mock.patch.object(cr.requests, "post", return_value=fake_response("hi")) as post:
+            list(cr.iter_chat([{"role": "user", "content": "x"}]))
+            cr.chat_once([{"role": "user", "content": "x"}])
+        self.assertNotIn("keep_alive", post.call_args_list[0].kwargs["json"])
+        self.assertNotIn("keep_alive", post.call_args_list[1].kwargs["json"])
+
+
 class HistoryTests(unittest.TestCase):
     def test_recent_user(self):
         h = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"},

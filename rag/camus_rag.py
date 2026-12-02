@@ -45,6 +45,9 @@ def _import_memory():
 
 OLLAMA      = "http://localhost:11434"
 GEN_MODEL   = os.environ.get("GEN_MODEL", "camus10")   # ollama model name (ollama list)
+# Optional ollama keep_alive on generation requests (e.g. "30m") so the Mac does not
+# unload GEN_MODEL between turns. Unset -> no key in the payload, behaviour unchanged.
+KEEP_ALIVE  = os.environ.get("CAMUS_KEEP_ALIVE") or None
 EMBED_MODEL = "nomic-embed-text"
 KB_PATH     = "./camus_kb_full.jsonl"
 VEC_PATH    = "./camus_kb_vectors.npy"
@@ -327,9 +330,12 @@ def build_system(hits, kb_suppressed=False):
 
 def iter_chat(messages, opts=None):
     """Yield content tokens from a streamed /api/chat reply."""
+    payload = {"model":GEN_MODEL,"messages":messages,"stream":True,
+               "options":opts or GEN_OPTS,"think":False}
+    if KEEP_ALIVE:
+        payload["keep_alive"] = KEEP_ALIVE
     r = requests.post(f"{OLLAMA}/api/chat",
-                      json={"model":GEN_MODEL,"messages":messages,"stream":True,"options":opts or GEN_OPTS,
-                            "think":False},
+                      json=payload,
                       stream=True, timeout=300)
     r.raise_for_status()
     for line in r.iter_lines():
@@ -345,9 +351,12 @@ def stream_chat(messages, opts=None):
     print("\n"); return full
 
 def chat_once(messages, opts=None, model=None):
+    payload = {"model":model or GEN_MODEL,"messages":messages,"stream":False,
+               "options":opts or GEN_OPTS,"think":False}
+    if KEEP_ALIVE:
+        payload["keep_alive"] = KEEP_ALIVE
     r = requests.post(f"{OLLAMA}/api/chat",
-                      json={"model":model or GEN_MODEL,"messages":messages,"stream":False,
-                            "options":opts or GEN_OPTS,"think":False},
+                      json=payload,
                       timeout=300)
     r.raise_for_status()
     return r.json()["message"]["content"].strip()

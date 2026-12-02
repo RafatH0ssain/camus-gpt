@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#f3f0e9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16151a" media="(prefers-color-scheme: dark)">
+<title>Camus</title>
+<style>
+:root {
+  --bg: #f3f0e9;
+  --fg: #1b1a17;
+  --muted: #6f6a61;
+  --line: #ddd8cd;
+  --panel: #ffffff;
+  --user-bg: #dce7f7;
+  --user-fg: #14233a;
+  --sys-fg: #7a746a;
+  --accent: #2f5ea8;
+  --on-accent: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16151a;
+    --fg: #e9e6df;
+    --muted: #9a948a;
+    --line: #2c2a31;
+    --panel: #222127;
+    --user-bg: #23324a;
+    --user-fg: #dbe7f8;
+    --sys-fg: #8d877d;
+    --accent: #8fb4ee;
+    --on-accent: #10131a;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+        Helvetica, Arial, sans-serif;
+  display: flex;
+  flex-direction: column;
+  overflow-x: hidden;
+}
+header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .02em; }
+button {
+  font: inherit;
+  font-size: 14px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+}
+button:disabled { opacity: .5; cursor: default; }
+#log {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.msg {
+  max-width: 85%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.msg .bubble {
+  padding: 8px 12px;
+  border-radius: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.msg.user { align-self: flex-end; align-items: flex-end; }
+.msg.user .bubble {
+  background: var(--user-bg);
+  color: var(--user-fg);
+  border-bottom-right-radius: 4px;
+}
+.msg.camus { align-self: flex-start; align-items: flex-start; }
+.msg.camus .bubble {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-bottom-left-radius: 4px;
+}
+.msg.system { align-self: stretch; max-width: 100%; }
+.msg.system .bubble {
+  background: transparent;
+  border: 0;
+  padding: 2px 0;
+  color: var(--sys-fg);
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.tag { font-size: 11px; color: var(--muted); }
+#status {
+  flex: 0 0 auto;
+  min-height: 1.3em;
+  padding: 2px 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+#composer {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 8px 16px;
+  padding-bottom: calc(8px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+#input {
+  flex: 1 1 auto;
+  min-width: 0;
+  resize: none;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px 10px;
+  font: inherit;
+  background: var(--panel);
+  color: var(--fg);
+  max-height: 160px;
+}
+#input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+#send {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Camus</h1>
+  <button id="new" type="button">New chat</button>
+</header>
+<div id="log" aria-live="polite"></div>
+<div id="status"></div>
+<form id="composer" autocomplete="off">
+  <textarea id="input" rows="1" placeholder="Say something"></textarea>
+  <button id="send" type="submit">Send</button>
+</form>
+<script>
+(function () {
+  "use strict";
+  var log = document.getElementById("log");
+  var statusEl = document.getElementById("status");
+  var input = document.getElementById("input");
+  var sendBtn = document.getElementById("send");
+  var newBtn = document.getElementById("new");
+
+  var busy = false;
+  var sending = false;
+  var lastSeq = 0;
+  var mode = "";            // "" | "checking" | "corrected"
+  var corrected = false;    // attempt >= 2 seen for the reply in flight
+  var partialText = "";
+  var partialWrap = null;
+  var startedAt = 0;
+  var tickTimer = null;
+  var transientTimer = null;
+  var reconnectTimer = null;
+  var es = null;
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = text;
+    return n;
+  }
+
+  function scrollDown() { log.scrollTop = log.scrollHeight; }
+
+  function addBubble(role, text, isCorrected) {
+    var wrap = el("div", "msg " + role);
+    wrap.appendChild(el("div", "bubble", text));
+    if (isCorrected) wrap.appendChild(el("div", "tag", "corrected"));
+    log.appendChild(wrap);
+    scrollDown();
+    return wrap;
+  }
+
+  function setPartial(text) {
+    if (partialWrap) {
+      if (partialWrap.parentNode) partialWrap.parentNode.removeChild(partialWrap);
+      partialWrap = null;
+    }
+    if (text) partialWrap = addBubble("camus", text, corrected);
+  }
+
+  function fmtElapsed(ms) {
+    var s = Math.floor(ms / 1000);
+    return Math.floor(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + (s % 60);
+  }
+
+  function stopTick() {
+    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+  }
+
+  function renderStatus() {
+    if (transientTimer) return;          // a transient message is showing
+    if (!busy) {
+      statusEl.textContent = "";
+      stopTick();
+      return;
+    }
+    if (mode === "corrected") {
+      statusEl.textContent = "corrected";
+      stopTick();
+      return;
+    }
+    if (mode === "checking") {
+      statusEl.textContent = "checking\u2026";
+      stopTick();
+      return;
+    }
+    statusEl.textContent = "thinking \u2014 " + fmtElapsed(Date.now() - startedAt);
+    if (!tickTimer) tickTimer = setInterval(renderStatus, 500);
+  }
+
+  function showTransient(msg) {
+    statusEl.textContent = msg;
+    if (transientTimer) clearTimeout(transientTimer);
+    transientTimer = setTimeout(function () {
+      transientTimer = null;
+      renderStatus();
+    }, 2500);
+  }
+
+  function setBusy(b) {
+    if (b && !busy) startedAt = Date.now();
+    busy = b;
+    sendBtn.disabled = b;
+    renderStatus();
+  }
+
+  function applyState(s) {
+    lastSeq = s.last_seq || 0;
+    if (!s.busy) { corrected = false; mode = ""; partialText = ""; }
+    log.textContent = "";
+    partialWrap = null;
+    var lines = s.transcript || [];
+    for (var i = 0; i < lines.length; i++) {
+      addBubble(lines[i].role, lines[i].text, !!lines[i].corrected);
+    }
+    partialText = s.partial || "";
+    if (partialText) setPartial(partialText);
+    setBusy(!!s.busy);
+  }
+
+  function loadState() {
+    return fetch("/state", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(applyState)
+      .catch(function () { /* server unreachable; SSE reconnect will recover */ });
+  }
+
+  function handle(ev) {
+    if (!ev || typeof ev.seq !== "number" || ev.seq <= lastSeq) return; // replay guard
+    lastSeq = ev.seq;
+    switch (ev.name) {
+      case "attempt":
+        partialText = "";
+        setPartial("");                  // clear the bubble; it restarts below
+        if (Number(ev.value) >= 2) { corrected = true; mode = "corrected"; }
+        renderStatus();
+        break;
+      case "token":
+        partialText += String(ev.value);
+        setPartial(partialText);
+        renderStatus();
+        break;
+      case "status":
+        if (ev.value === "checking") { mode = "checking"; renderStatus(); }
+        break;
+      case "idle":
+      case "reset":
+        loadState();                     // reply finished / session replaced
+        break;
+      default:
+        break;                           // done/command/error ride in on idle
+    }
+  }
+
+  function openEvents() {
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (es) { try { es.close(); } catch (e) {} }
+    es = new EventSource("/events?since=" + lastSeq);
+    es.onmessage = function (e) {
+      var ev;
+      try { ev = JSON.parse(e.data); } catch (err) { return; }
+      handle(ev);
+    };
+    es.onerror = function () {
+      // EventSource retries on its own; also reopen with the newest seq after 3 s.
+      if (reconnectTimer) return;
+      reconnectTimer = setTimeout(openEvents, 3000);
+    };
+  }
+
+  function autoGrow() {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 160) + "px";
+  }
+
+  function send() {
+    var text = input.value;
+    if (sending || busy || !text.trim()) return;
+    sending = true;
+    sendBtn.disabled = true;
+    fetch("/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: text })
+    }).then(function (r) {
+      if (r.status === 409) { showTransient("still replying"); return; }
+      if (r.status === 413) { showTransient("message too long"); return; }
+      if (!r.ok) { showTransient("error " + r.status); return; }
+      input.value = "";
+      autoGrow();
+      corrected = false;
+      mode = "";
+      partialText = "";
+      setPartial("");
+      addBubble("user", text.trim());
+      setBusy(true);
+    }).catch(function () {
+      showTransient("offline");
+    }).then(function () {
+      sending = false;
+      sendBtn.disabled = busy;
+    });
+  }
+
+  document.getElementById("composer").addEventListener("submit", function (e) {
+    e.preventDefault();
+    send();
+  });
+
+  input.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  });
+
+  input.addEventListener("input", autoGrow);
+
+  newBtn.addEventListener("click", function () {
+    if (!confirm("Start a new chat?")) return;
+    fetch("/new", { method: "POST" }).then(function (r) {
+      if (r.status === 409) { showTransient("still replying"); return; }
+      if (!r.ok) { showTransient("error " + r.status); return; }
+      corrected = false;
+      mode = "";
+      partialText = "";
+      loadState();
+    }).catch(function () { showTransient("offline"); });
+  });
+
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) loadState();   // phone woke up: resync
+  });
+
+  autoGrow();
+  loadState().then(openEvents);
+})();
+</script>
+</body>
+</html>
