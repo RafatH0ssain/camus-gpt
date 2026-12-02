@@ -325,18 +325,23 @@ def build_system(hits, kb_suppressed=False):
         s += "\n\n" + vh + "\n" + "\n".join(lines)
     return s
 
-def stream_chat(messages, opts=None):
+def iter_chat(messages, opts=None):
+    """Yield content tokens from a streamed /api/chat reply."""
     r = requests.post(f"{OLLAMA}/api/chat",
                       json={"model":GEN_MODEL,"messages":messages,"stream":True,"options":opts or GEN_OPTS,
                             "think":False},
                       stream=True, timeout=300)
     r.raise_for_status()
-    full = ""; print("camus: ", end="", flush=True)
     for line in r.iter_lines():
         if not line: continue
-        d = json.loads(line); tok = d.get("message",{}).get("content","")
-        print(tok, end="", flush=True); full += tok
+        d = json.loads(line)
+        yield d.get("message",{}).get("content","")
         if d.get("done"): break
+
+def stream_chat(messages, opts=None):
+    full = ""; print("camus: ", end="", flush=True)
+    for tok in iter_chat(messages, opts):
+        print(tok, end="", flush=True); full += tok
     print("\n"); return full
 
 def chat_once(messages, opts=None, model=None):

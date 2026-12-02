@@ -166,6 +166,22 @@ class ThinkFalseTests(unittest.TestCase):
             self.assertEqual(cr.stream_chat([{"role": "user", "content": "x"}]), "hi")
         self.assertThinkFalse(post)
 
+    def test_iter_chat_yields_tokens_until_done(self):
+        r = mock.Mock()
+        r.raise_for_status.return_value = None
+        r.iter_lines.return_value = [b'{"message":{"content":"Hel"}}', b'',
+                                     b'{"message":{"content":"lo"},"done":true}',
+                                     b'{"message":{"content":"X"}}']
+        with mock.patch.object(cr.requests, "post", return_value=r) as post:
+            self.assertEqual(list(cr.iter_chat([{"role": "user", "content": "hi"}])), ["Hel", "lo"])
+        self.assertThinkFalse(post)
+
+    def test_stream_chat_returns_joined_tokens(self):
+        with mock.patch.object(cr, "iter_chat", return_value=iter(["a", "b"])), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cr.stream_chat([]), "ab")
+        self.assertEqual(out.getvalue(), "camus: ab\n\n")
+
     def test_util_chat(self):
         with mock.patch.object(cr, "UTIL_MODEL", "some-model"), \
              mock.patch.object(cr.requests, "post", return_value=fake_response("sum")) as post:
