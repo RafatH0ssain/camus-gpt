@@ -77,6 +77,27 @@ without it are not comparable.
 
 Off by default, behind `--memory`. See `docs/MEMORY.md`.
 
+## Web chat on the home server
+
+`rag/web_chat.py` serves a phone-friendly chat page over the same `ChatSession`
+loop as the CLI with `--memory` and the fact check on (KB, memory, `/flag`, `/mem`,
+`/forget`, `/help`). One conversation at a time; it ends on "New chat" or after
+`CAMUS_WEB_IDLE_MIN` idle minutes (default 30), and memories flush then.
+
+Environment: `CAMUS_WEB_HOST` (default `127.0.0.1`), `CAMUS_WEB_PORT` (default
+`8780`), `CAMUS_KEEP_ALIVE` (e.g. `30m`, keeps the model loaded between turns),
+`NTFY_URL` (optional full topic URL; a push when a reply finishes),
+`MEM_UTIL_MODEL` (a smaller extractor on slow machines), `OPENCODE_API_KEY` for
+the fact check. Run it from the repository root like the CLI.
+
+The server keeps its **own** memory (`profile.md`, `memory*.jsonl`) — a one-time
+copy, no sync. Its `/flag` records stay in its `data/live_flags.jsonl`; pull them
+one-way to this machine with
+
+    TUF_HOST=user@host TUF_CAMUS_DIR=path/to/camus-gpt rag/pull_tuf_flags.sh
+
+which writes `data/live_flags_tuf.jsonl` (gitignored, like `data/live_flags.jsonl`).
+
 ## The invariant
 
 `git status` should be clean at all times. Anything untracked is either about to
