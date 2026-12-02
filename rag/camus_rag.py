@@ -666,21 +666,21 @@ def _looks_like_memory_array(raw):
     return isinstance(items, list) and any(
         isinstance(i, dict) and str(i.get("text", "")).strip() for i in items)
 
-def _flush_memories(mem, memctx, history, session_id, reason):
+def _flush_memories(mem, memctx, history, session_id, reason, log=print):
     """Extract and stage. Best effort: memory must never break the chat."""
     if memctx is None or len(history) // 2 < MIN_EXCHANGES:
         return
     try:
         cands = mem.extract_memories(history, chat_extract)
         if not cands:
-            print(f"[memory] {reason}: nothing durable to keep")
+            log(f"[memory] {reason}: nothing durable to keep")
             return
         summary = memctx.store.stage(cands, session_id)
-        print(f"[memory] {reason}: {summary}")
+        log(f"[memory] {reason}: {summary}")
         for c in cands:
-            print(f"         [{c['kind']:10s}] {c['text'][:72]}")
+            log(f"         [{c['kind']:10s}] {c['text'][:72]}")
     except Exception as e:
-        print(f"[memory] extraction failed ({e}) — session not saved to memory")
+        log(f"[memory] extraction failed ({e}) — session not saved to memory")
 
 def append_live_flag(record, path=None):
     """Append a live-chat flagged turn record to JSONL for later KB/eval/training triage."""
@@ -818,59 +818,47 @@ def main():
     elif FACT_CHECK:
         print("[fact-check] off (no OpenCode key — streaming locally)")
 
-    # history is trimmed to HIST_WINDOW for the prompt; `pending` keeps every exchange since
-    # the last memory flush, so extraction never misses turns that were evicted.
-    history, pending, n_exchanges, summary = [], [], 0, ""
-    last_turn_info = None
+    try:
+        from chat_session import ChatSession
+    except ImportError:  # pragma: no cover - supports `import rag.camus_rag`
+        from rag.chat_session import ChatSession
+    # stream_checked=False: the CLI prints checked replies whole (today's output shape);
+    # the web server streams them with the default.
+    session = ChatSession(facts, vecs, bm25=bm25, ce=ce, memctx=memctx, mem=mem,
+                          session_id=session_id, check_on=check_on,
+                          debug=args.debug, stream_checked=False)
     print("\nCamus is here. Type and press enter; /help for commands; Ctrl-C to leave.\n")
+
+    # Printing policy lives here, not in ChatSession: plain replies stream token by
+    # token behind a "camus: " prefix, checked replies print whole, once.
+    printed = {"streaming": False}
+
+    def emit(name, value):
+        if name == "attempt":
+            printed["streaming"] = False
+        elif name == "token":
+            if not printed["streaming"]:
+                printed["streaming"] = True
+                print("camus: ", end="", flush=True)
+            print(value, end="", flush=True)
+        elif name == "done":
+            if printed["streaming"]:
+                print("\n")
+            else:
+                print(f"camus: {value}\n")
+        elif name == "command":
+            print(value + "\n")
+        elif name == "error":
+            print(f"[error] {value}\n")
+
     try:
         while True:
             user = input("you: ").strip()
             if not user: continue
-            handled, cmd_out = handle_slash_command(user, last_turn_info, memctx=memctx)
-            if handled:
-                print(cmd_out + "\n")
-                continue
-            turn = build_turn(user, history, facts, vecs, bm25=bm25, ce=ce,
-                              debug=args.debug, memory=memctx, summary=summary)
-            check_meta = {}
-            if check_on and not turn.task and not _is_greeting_msg(user):
-                reply = checked_reply(turn, user, chat_once, meta_out=check_meta)
-                print(f"camus: {reply}\n")
-            else:
-                reply = stream_chat(turn.messages, turn.opts)
-            last_turn_info = {
-                "user": user,
-                "reply": reply,
-                "task": bool(turn.task),
-                "hits": [{"type": h.get("type"), "source": h.get("source"),
-                          "score": round(float(h.get("score", 0.0)), 4),
-                          "text": (h.get("text") or "")[:200]} for h in (turn.hits or [])],
-                "memories": [m.get("text", "") for m in (turn.memories or [])],
-                "fact_check": check_meta,
-                "history_tail": history[-4:],
-            }
-            exchange = [{"role":"user","content":user},{"role":"assistant","content":reply}]
-            history += exchange
-            n_exchanges += 1
-
-            history, summary = fold_evicted(history, summary)
-            if args.debug and summary:
-                print(f"  [summary] {len(summary.split())} words")
-            if memctx is not None:
-                pending += exchange
-                memctx.summary = summary
-                if n_exchanges % EXTRACT_EVERY == 0:
-                    _flush_memories(mem, memctx, pending, session_id, "mid-session flush")
-                    pending = []
+            session.send(user, emit)
     except (KeyboardInterrupt, EOFError):
         print("\nUntil next time.")
-        _flush_memories(mem, memctx, pending, session_id, "session end")
-        if memctx is not None:
-            try:
-                memctx.store.save()      # persist hits/last_seen bumps from retrieval
-            except Exception as e:
-                print(f"[memory] save failed ({e})")
+        session.end()
 
 if __name__ == "__main__":
     main()

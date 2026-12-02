@@ -533,12 +533,12 @@ class RouteTests(unittest.TestCase):
              mock.patch.object(cr, "retrieve", return_value=[]), \
              mock.patch.object(cr, "FACT_CHECK", True), \
              mock.patch.object(cr.fact_check, "available", return_value=False), \
-             mock.patch.object(cr, "stream_chat", return_value="streamed") as stream_mock, \
+             mock.patch.object(cr, "iter_chat", side_effect=lambda *a, **k: iter(["streamed"])) as iter_mock, \
              mock.patch.object(cr, "chat_once") as chat_mock, \
              mock.patch("builtins.input", side_effect=["did you write The Plague?", EOFError]):
             with contextlib.redirect_stdout(io.StringIO()):
                 cr.main()
-        stream_mock.assert_called_once()
+        iter_mock.assert_called_once()
         chat_mock.assert_not_called()
 
     def test_summary_chat_keeps_gen_model_loaded_on_fallback(self):
@@ -568,12 +568,12 @@ class RouteTests(unittest.TestCase):
              mock.patch.object(cr, "retrieve", return_value=[]), \
              mock.patch.object(cr, "FACT_CHECK", True), \
              mock.patch.object(cr.fact_check, "available", return_value=True), \
-             mock.patch.object(cr, "stream_chat", return_value="Hello.") as stream_mock, \
+             mock.patch.object(cr, "iter_chat", side_effect=lambda *a, **k: iter(["Hello."])) as iter_mock, \
              mock.patch.object(cr, "chat_once") as chat_mock, \
              mock.patch("builtins.input", side_effect=["hey there", EOFError]):
             with contextlib.redirect_stdout(io.StringIO()):
                 cr.main()
-        stream_mock.assert_called_once()
+        iter_mock.assert_called_once()
         chat_mock.assert_not_called()
 
     def test_slash_commands_flag_mem_forget_help(self):
