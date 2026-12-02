@@ -6,7 +6,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import judge_opencode as jz
 import fact_check as fc
 from unittest import mock
-TWO = ("first-model", "hy4-flash-free")   # fallback tests need a backup model
+TWO = ("first-model", "mimo-v2.6-flash")   # fallback tests need a backup model
 
 
 class FactCheckTests(unittest.TestCase):
@@ -15,7 +15,7 @@ class FactCheckTests(unittest.TestCase):
             return '{"ok": true, "problem": ""}'
         r = fc.check_reply("u", "d", "c", judge=fake)
         self.assertTrue(r["ok"])
-        self.assertEqual(r["model"], "hy4-flash-free")
+        self.assertEqual(r["model"], "mimo-v2.6-flash")
 
     def test_flag_parsed(self):
         def fake(model, system, prompt):
@@ -35,7 +35,7 @@ class FactCheckTests(unittest.TestCase):
             return '{"ok": true, "problem": ""}'
 
         r = fc.check_reply("u", "d", "c", judge=fake)
-        self.assertEqual(r["model"], "hy4-flash-free")
+        self.assertEqual(r["model"], "mimo-v2.6-flash")
         self.assertEqual(calls, list(fc.CHECK_MODELS))
 
     @mock.patch.object(fc, "CHECK_MODELS", TWO)
