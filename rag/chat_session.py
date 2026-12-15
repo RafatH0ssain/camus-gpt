@@ -78,7 +78,7 @@ class ChatSession:
                                  bm25=self.bm25, ce=self.ce, debug=self.debug,
                                  memory=self.memctx, summary=self.summary)
             check_meta = {}
-            if self.check_on and not turn.task and not cr._is_greeting_msg(user_msg):
+            if self.check_on and not turn.task and not cr._is_greeting_msg(user_msg, ""):
                 reply = self._checked_reply(turn, user_msg, emit, check_meta)
                 corrected = bool(check_meta.get("retried", False))
             else:

@@ -112,6 +112,19 @@ class BuildSystemTests(unittest.TestCase):
         self.assertIn("Possibly-related", cr.build_system([hit("f", 0.63)]))
         self.assertIn("probably NOT relevant", cr.build_system([hit("f", 0.56)]))
 
+    def test_confidence_tiers_are_per_hit_and_strongest_first(self):
+        s = cr.build_system([hit("weak", 0.56), hit("strong", 0.9), hit("mid", 0.63)])
+        self.assertIn("Facts about your life:\n- strong", s)
+        self.assertIn("Possibly-related memories", s)
+        self.assertIn("Background that is probably NOT relevant", s)
+        self.assertLess(s.index("Facts about your life:"), s.index("Possibly-related memories"))
+        self.assertLess(s.index("Possibly-related memories"), s.index("Background that is probably NOT relevant"))
+
+    def test_all_hits_same_tier_keep_one_heading(self):
+        s = cr.build_system([hit("one", 0.9), hit("two", 0.8)])
+        self.assertEqual(s.count("Facts about your life:"), 1)
+        self.assertIn("- one\n- two", s)
+
     def test_views_with_quote(self):
         s = cr.build_system([hit("a view", 0.9, "view", quote="a quote")])
         self.assertIn('(your words: "a quote")', s)
@@ -144,6 +157,31 @@ class BuildSystemTests(unittest.TestCase):
             cores[name] = mod.CORE
         prose = {k: v[: -len(cr._IDENTITY_CARD)] for k, v in cores.items()}
         self.assertEqual(len(set(prose.values())), 3)
+
+
+class RetrievalTests(unittest.TestCase):
+    def test_threshold_filter_precedes_cross_encoder_top_k(self):
+        facts = [{"text": "eligible", "type": "fact"}, {"text": "weak", "type": "fact"}]
+        vecs = cr.np.asarray([[0.56, 0.828493], [0.54, 0.841665]], dtype=cr.np.float32)
+        ce = mock.Mock()
+        ce.predict.return_value = [-10.0, 10.0]
+        with mock.patch.object(cr, "embed", return_value=cr.np.asarray([1.0, 0.0], dtype=cr.np.float32)), \
+             mock.patch.object(cr, "TOP_K", 1), mock.patch.object(cr, "DENSE_FLOOR", 2), \
+             mock.patch.object(cr, "FUSE_K", 2):
+            hits = cr.retrieve("q", facts, vecs, ce=ce)
+        self.assertEqual([h["text"] for h in hits], ["eligible"])
+
+    def test_without_cross_encoder_uses_rrf_order(self):
+        facts = [{"text": "dense", "type": "fact"}, {"text": "keyword", "type": "fact"},
+                 {"text": "other", "type": "fact"}]
+        vecs = cr.np.asarray([[0.9, 0.43589], [0.8, 0.6], [0.7, 0.71414]], dtype=cr.np.float32)
+        bm25 = mock.Mock()
+        bm25.get_scores.return_value = cr.np.asarray([0.0, 2.0, 1.0])
+        with mock.patch.object(cr, "embed", return_value=cr.np.asarray([1.0, 0.0], dtype=cr.np.float32)), \
+             mock.patch.object(cr, "TOP_K", 2), mock.patch.object(cr, "DENSE_FLOOR", 3), \
+             mock.patch.object(cr, "FUSE_K", 3):
+            hits = cr.retrieve("q", facts, vecs, bm25=bm25, ce=None)
+        self.assertEqual([h["text"] for h in hits], ["keyword", "dense"])
 
     def test_unknown_variant_exits(self):
         with self.assertRaises(SystemExit):
@@ -334,7 +372,13 @@ class HistoryTests(unittest.TestCase):
         def boom(msgs): raise RuntimeError("ollama down")
         with contextlib.redirect_stdout(io.StringIO()):
             h, s = cr.fold_evicted(history, "prior", boom)
-        self.assertEqual(len(h), cr.HIST_WINDOW - 2 * cr.EVICT_EXCHANGES)
+        self.assertEqual(h, history)
+        self.assertEqual(s, "prior")
+
+    def test_fold_evicted_keeps_history_on_blank_summary(self):
+        history = [{"role": "user", "content": "u"}] * (cr.HIST_WINDOW + 1)
+        h, s = cr.fold_evicted(history, "prior", lambda msgs: "  ")
+        self.assertEqual(h, history)
         self.assertEqual(s, "prior")
 
     def test_short_history_untrimmed_and_temperature(self):
@@ -398,6 +442,30 @@ class CheckedReplyTests(unittest.TestCase):
         self.assertIn("Exile and the Kingdom came out in 1957.", ctx)
         self.assertNotIn("Happiness is the aim.", ctx)
         self.assertIn(cr.CORE[:80], ctx)
+
+    def test_check_context_has_user_memory_and_earlier_turns(self):
+        turn = cr.Turn(messages=[{"role": "system", "content": "full prompt"},
+                                {"role": "user", "content": "I bake."},
+                                {"role": "assistant", "content": "You bake."},
+                                {"role": "user", "content": "what did I say my work was?"}],
+                       opts={"temperature": 0.5}, hits=[], mem_block="The user works in baking.")
+        check = mock.Mock(return_value={"ok": True, "problem": "", "model": "beam-free"})
+        with mock.patch.object(cr, "FACT_CHECK", True), mock.patch.object(cr, "FACT_CHECK_LOG", None), \
+             mock.patch.object(cr.fact_check, "needs_fact_check", return_value=True):
+            cr.checked_reply(turn, "what did I say my work was?",
+                             self._gen("Baking; up at four every morning."), check=check)
+        ctx = check.call_args.args[2]
+        self.assertIn("NOTES ABOUT THE USER", ctx)
+        self.assertIn("The user works in baking.", ctx)
+        self.assertIn("USER: I bake.", ctx)
+        self.assertIn("CAMUS: You bake.", ctx)
+
+    def test_short_claiming_message_is_not_skipped(self):
+        turn = self._turn()
+        check = mock.Mock(return_value={"ok": True, "problem": "", "model": "beam-free"})
+        with mock.patch.object(cr, "FACT_CHECK", True), mock.patch.object(cr, "FACT_CHECK_LOG", None):
+            cr.checked_reply(turn, "Name your pets", self._gen("Cigarette."), check=check)
+        check.assert_called_once()
 
     def test_flag_regenerates_once(self):
         turn = self._turn()

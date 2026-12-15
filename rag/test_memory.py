@@ -75,15 +75,32 @@ class MemoryStoreTests(unittest.TestCase):
         self.assertEqual(len(reloaded.rows), 2)
         self.assertEqual(reloaded.vecs.shape, (2, 4))
 
-    def test_retrieve_filters_by_threshold_and_bumps_hits(self):
+    def test_retrieve_filters_by_threshold_without_bumping_hits(self):
         s = self.store({"tea": [1.0, 0.0, 0.0, 0.0], "lisbon": [0.0, 1.0, 0.0, 0.0]})
         s.add("The user drinks tea.")
         s.add("The user lives in Lisbon.")
         hits = s.retrieve("tea", top_k=3, threshold=0.52)
         self.assertEqual(len(hits), 1)
         self.assertIn("tea", hits[0]["text"])
-        self.assertEqual(s.rows[0]["hits"], 2)
+        self.assertEqual(s.rows[0]["hits"], 1)
         self.assertEqual(s.rows[1]["hits"], 1)
+
+    def test_relate_update_replaces_high_similarity_memory(self):
+        s = self.store({"montreal": [1.0, 0.0, 0.0, 0.0]})
+        s.add("The user lives in Montreal.", kind="fact")
+        s.relate_fn = lambda old, new: "UPDATE"
+        self.assertEqual(s.add("The user no longer lives in Montreal.", kind="thread"), "updated")
+        self.assertEqual(len(s.rows), 1)
+        self.assertEqual(s.rows[0]["text"], "The user no longer lives in Montreal.")
+        self.assertEqual(s.rows[0]["kind"], "thread")
+        self.assertEqual(s.rows[0]["hits"], 1)
+
+    def test_relate_different_keeps_high_similarity_memory(self):
+        s = self.store({"montreal": [1.0, 0.0, 0.0, 0.0]})
+        s.add("The user lives in Montreal.")
+        s.relate_fn = lambda old, new: "DIFFERENT"
+        self.assertEqual(s.add("The user visits Montreal.", kind="thread"), "added")
+        self.assertEqual(len(s.rows), 2)
 
     def test_eviction_drops_fewest_hits_then_oldest(self):
         table = {f"m{i}": [float(i == j) for j in range(4)] for i in range(4)}
@@ -116,6 +133,34 @@ class MemoryStoreTests(unittest.TestCase):
         res3 = s.stage([{"text": "The user plays chess.", "kind": "fact", "cue": "my hobby"}], session="s3")
         self.assertEqual(res3["bumped"], 1)
         self.assertEqual(len(calls), 1)
+
+    def test_stage_does_not_count_same_session_twice(self):
+        s = self.store({"chess": [1.0, 0.0, 0.0, 0.0]})
+        candidate = {"text": "The user plays chess.", "kind": "fact"}
+        self.assertEqual(s.stage([candidate], session="s1")["staged"], 1)
+        self.assertEqual(s.stage([candidate], session="s1")["staged"], 0)
+        with open(self.pen_p, encoding="utf-8") as fh:
+            pending = json.loads(fh.readline())
+        self.assertEqual(pending["sightings"], 1)
+
+    def test_stage_keeps_a_different_fact_on_probation(self):
+        s = self.store({"montreal": [1.0, 0.0, 0.0, 0.0]})
+        s.add("The user lives in Montreal.")
+        s.relate_fn = lambda old, new: "DIFFERENT"
+        res = s.stage([{"text": "The user hates Montreal winters.", "kind": "fact"}], session="s1")
+        self.assertEqual((res["staged"], len(s.rows)), (1, 1))
+
+    def test_stage_applies_an_update_at_once(self):
+        s = self.store({"montreal": [1.0, 0.0, 0.0, 0.0]})
+        s.add("The user lives in Montreal.")
+        s.relate_fn = lambda old, new: "UPDATE"
+        res = s.stage([{"text": "The user left Montreal.", "kind": "fact"}], session="s1")
+        self.assertEqual((res["updated"], s.rows[0]["text"]), (1, "The user left Montreal."))
+
+    def test_relate_accepts_only_a_leading_verdict(self):
+        self.assertEqual(mem.relate("old", "new", lambda msgs: "Update."), "UPDATE")
+        self.assertEqual(mem.relate("old", "new", lambda msgs: "Bergen, then. A different light."), "")
+        self.assertEqual(mem.relate("old", "new", mock.Mock(side_effect=RuntimeError)), "")
 
     def test_forget_purges_live_and_pending(self):
         s = self.store({"chess": [1.0, 0.0, 0.0, 0.0], "piano": [0.0, 1.0, 0.0, 0.0]})

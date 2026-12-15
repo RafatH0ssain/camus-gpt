@@ -312,7 +312,7 @@ def main():
     ce = cr.load_reranker()
     mem = cr._import_memory()
     profile = mem.load_profile()
-    store = mem.MemoryStore(cr.embed)
+    store = mem.MemoryStore(cr.embed, relate_fn=lambda old, new: mem.relate(old, new, cr.summary_chat))
     print(f"[memory] on — {len(store.rows)} stored, "
           f"profile.md {'loaded' if profile else 'absent'}, "
           f"session {uuid.uuid4().hex[:8]}")

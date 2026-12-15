@@ -272,6 +272,8 @@ def retrieve(query, facts, vecs, bm25=None, ce=None, debug=False):
     # pool = fused top FUSE_K  +  guaranteed top DENSE_FLOOR by cosine
     pool = list(dict.fromkeys(list(np.argsort(-rrf)[:FUSE_K]) + list(d_order[:DENSE_FLOOR])))
     pool = [int(i) for i in pool]
+    debug_pool = pool
+    pool = [i for i in pool if cos[i] >= THRESHOLD]
     if ce is not None:
         ce_scores = ce.predict([(query, facts[i]["text"]) for i in pool])
         ce_by_idx = {i: float(sc) for i, sc in zip(pool, ce_scores)}
@@ -279,14 +281,15 @@ def retrieve(query, facts, vecs, bm25=None, ce=None, debug=False):
         ce_by_idx = {}
     def final_score(i):
         c = float(cos[i])
-        return c + (CE_WEIGHT * float(_sigmoid(ce_by_idx[i])) if i in ce_by_idx else 0.0)
+        return (c + CE_WEIGHT * float(_sigmoid(ce_by_idx[i]))
+                if i in ce_by_idx else float(rrf[i]))
     ranked = sorted(pool, key=lambda i: -final_score(i))[:TOP_K]
     hits = [dict(facts[i], score=float(cos[i]), ce=ce_by_idx.get(i),
                  bm25=float(bs[i]) if bs is not None else None)
-            for i in ranked if cos[i] >= THRESHOLD]
+            for i in ranked]
     if debug:
         print("  [retrieval]")
-        for i in ranked:
+        for i in sorted(debug_pool, key=lambda i: -final_score(i) if i in pool else -float(cos[i])):
             mark = "\u2713" if cos[i] >= THRESHOLD else " "
             star = "*" if facts[i].get("source") == "curated (verified)" else " "
             cepart = f"ce={ce_by_idx[i]:+6.2f} " if i in ce_by_idx else ""
@@ -294,6 +297,21 @@ def retrieve(query, facts, vecs, bm25=None, ce=None, debug=False):
             print(f"   {mark}{star}{cepart}cos={cos[i]:.3f} {bmpart}f={final_score(i):.3f} "
                   f"[{facts[i].get('type','?'):4s}|{facts[i].get('source','?')[:22]}] {facts[i]['text'][:56]}")
     return hits
+
+def _tier(score):
+    """2 = confident, 1 = relevant, 0 = probably not relevant."""
+    return 2 if score >= CONFIDENT else 1 if score >= RELEVANT else 0
+
+_FACT_HEADS = {
+    2: "Facts about your life:",
+    1: ("Possibly-related memories (use only those that truly match the question; if none do, "
+        "say you don't recall that detail of your life):"),
+    0: ("Background that is probably NOT relevant here — ignore it unless it directly answers "
+        "what was asked:")}
+_VIEW_HEADS = {
+    2: "Views you have expressed in your own writing (speak them as your own):",
+    1: "Some reflections of yours that may bear on this:",
+    0: "Some reflections of yours that probably do NOT bear on this — ignore unless relevant:"}
 
 def build_system(hits, kb_suppressed=False):
     if not hits:
@@ -306,26 +324,17 @@ def build_system(hits, kb_suppressed=False):
         return CORE + ("\n\n(No memory closely matched this question. If it asks for a specific "
                        "name, place, date, or event you don't clearly recall and it is not in what "
                        "you know cold, say so plainly — do not invent.)")
-    top = max(h["score"] for h in hits)
-    confident = top >= CONFIDENT
-    relevant  = top >= RELEVANT
-    facts = [h for h in hits if h.get("type") == "fact"]
-    views = [h for h in hits if h.get("type") == "view"]
     s = CORE
-    if facts:
-        if confident:  head = "Facts about your life:"
-        elif relevant: head = ("Possibly-related memories (use only those that truly match the "
-                               "question; if none do, say you don't recall that detail of "
-                               "your life):")
-        else:          head = ("Background that is probably NOT relevant here — ignore it unless "
-                               "it directly answers what was asked:")
-        s += "\n\n" + head + "\n" + "\n".join(f"- {h['text']}" for h in facts)
-    if views:
-        if confident:  vh = "Views you have expressed in your own writing (speak them as your own):"
-        elif relevant: vh = "Some reflections of yours that may bear on this:"
-        else:          vh = "Some reflections of yours that probably do NOT bear on this — ignore unless relevant:"
-        lines = [f"- {h['text']}" + (f'  (your words: "{h["quote"]}")' if h.get("quote") else "") for h in views]
-        s += "\n\n" + vh + "\n" + "\n".join(lines)
+    # Each hit is headed by its own score: a weak one must not borrow a strong one's certainty.
+    for tier in (2, 1, 0):
+        facts = [h for h in hits if h.get("type") == "fact" and _tier(h["score"]) == tier]
+        views = [h for h in hits if h.get("type") == "view" and _tier(h["score"]) == tier]
+        if facts:
+            s += "\n\n" + _FACT_HEADS[tier] + "\n" + "\n".join(f"- {h['text']}" for h in facts)
+        if views:
+            lines = [f"- {h['text']}" + (f'  (your words: "{h["quote"]}")' if h.get("quote") else "")
+                     for h in views]
+            s += "\n\n" + _VIEW_HEADS[tier] + "\n" + "\n".join(lines)
     return s
 
 def iter_chat(messages, opts=None):
@@ -364,9 +373,9 @@ def chat_once(messages, opts=None, model=None):
 def recent_user(history, n=1):
     return " ".join([m["content"] for m in history if m["role"]=="user"][-n:])
 
-def _is_greeting_msg(user_msg):
+def _is_greeting_msg(user_msg, draft=""):
     t = (user_msg or "").strip()
-    return ("?" not in t) and len(t.split()) <= 3
+    return ("?" not in t) and len(t.split()) <= 3 and not fact_check.needs_fact_check(user_msg, draft, None)
 
 
 def checked_reply(turn, user_msg, generate, check=None, meta_out=None):
@@ -375,7 +384,7 @@ def checked_reply(turn, user_msg, generate, check=None, meta_out=None):
 
     draft = generate(turn.messages, turn.opts)
 
-    skip = (not FACT_CHECK) or bool(getattr(turn, "task", False)) or _is_greeting_msg(user_msg)
+    skip = (not FACT_CHECK) or bool(getattr(turn, "task", False)) or _is_greeting_msg(user_msg, draft)
     if skip:
         if meta_out is not None:
             meta_out.update(checked=False, gate_skipped=False, retried=False)
@@ -396,6 +405,15 @@ def checked_reply(turn, user_msg, generate, check=None, meta_out=None):
     facts = [h for h in (turn.hits or []) if h.get("type") == "fact"]
     context = CORE + ("\n\nFacts about your life:\n" + "\n".join(f"- {h['text']}" for h in facts)
                       if facts else "")
+    mem_block = getattr(turn, "mem_block", "")
+    if mem_block:
+        context += "\n\nNOTES ABOUT THE USER (the person Camus is talking to, not Camus):" + mem_block
+    earlier = []
+    for message in turn.messages[1:-1] if len(turn.messages) > 2 else []:
+        role = "USER" if message.get("role") == "user" else "CAMUS"
+        earlier.append(f"{role}: {message.get('content', '')}")
+    if earlier:
+        context += "\n\nEARLIER IN THIS CONVERSATION:\n" + "\n".join(earlier[-6:])
 
     t0 = time.monotonic()
     result = check(user_msg, draft, context)
@@ -467,6 +485,7 @@ class Turn:
     self_ref: bool = False             # the message asked about the USER, not about Camus
     kb_suppressed: bool = False        # self_ref fired AND memory had something -> KB dropped
     task: bool = False                 # task turn (is_task) -> skips fact check
+    mem_block: str = ""                # memory and rolling-summary prompt blocks
 
 def build_turn(user_msg, history, facts, vecs, bm25=None, ce=None, debug=False,
                memory=None, summary=""):
@@ -529,15 +548,17 @@ def build_turn(user_msg, history, facts, vecs, bm25=None, ce=None, debug=False,
 
     system = build_system(hits, kb_suppressed) + mem_block   # KB stream: facts + views only
     summary = summary or (memory.summary if memory is not None else "")
-    if summary:                            # evicted turns, condensed; independent of memory
-        system += _memory_summary_block(summary)
+    summary_block = _memory_summary_block(summary) if summary else ""
+    if summary_block:                       # evicted turns, condensed; independent of memory
+        system += summary_block
 
     opts = dict(GEN_OPTS, temperature=TEMP_TASK if task else TEMP_FACTUAL)
     messages = ([{"role":"system","content":system}]
                 + history[-HIST_WINDOW:]
                 + [{"role":"user","content":user_msg}])
     return Turn(messages=messages, opts=opts, hits=hits, memories=mems,
-                self_ref=self_ref, kb_suppressed=kb_suppressed, task=task)
+                self_ref=self_ref, kb_suppressed=kb_suppressed, task=task,
+                mem_block=mem_block + summary_block)
 
 def fold_evicted(history, summary, chat_fn=None):
     """Once history passes HIST_WINDOW, fold its oldest EVICT_EXCHANGES exchanges (and any
@@ -546,18 +567,25 @@ def fold_evicted(history, summary, chat_fn=None):
 
     Runs whether or not the memory layer is on: without it, anything said more than
     HIST_WINDOW messages ago would vanish and the persona would deny it was ever said.
-    On a failed summary call the prior summary is kept and the turns are dropped.
+    On a failed or blank summary call, the history and prior summary are kept so the
+    next turn can retry. If failure leaves more than twice the window, retain only
+    the newest window while keeping the prior summary.
     """
     if len(history) <= HIST_WINDOW:
         return history, summary
     keep = HIST_WINDOW - 2 * EVICT_EXCHANGES
-    evicted, history = history[:-keep], history[-keep:]
+    evicted = history[:-keep]
     _mem = _import_memory()
     try:
-        summary = _mem.summarise(evicted, summary, chat_fn or summary_chat)
+        new_summary = _mem.summarise(evicted, summary, chat_fn or summary_chat)
+        if not new_summary.strip():
+            raise ValueError("empty summary")
     except Exception as e:
-        print(f"[summary] failed ({e}) — dropping evicted turns")
-    return history, summary
+        print(f"[summary] failed ({e}) — keeping history")
+        if len(history) > 2 * HIST_WINDOW:
+            return history[-HIST_WINDOW:], summary
+        return history, summary
+    return history[-keep:], new_summary
 
 def _memory_summary_block(summary):
     return _import_memory().build_summary_block(summary)
@@ -786,7 +814,7 @@ def main():
     # --- memory-only subcommands: no KB load, no chat ---
     if args.forget or args.memories or args.reindex_memory:
         mem = _import_memory()
-        store = mem.MemoryStore(embed)
+        store = mem.MemoryStore(embed, relate_fn=lambda old, new: mem.relate(old, new, summary_chat))
         if args.reindex_memory:
             n_cued = sum(1 for r in store.rows if r.get("cue"))
             n = store.reindex()
@@ -816,7 +844,9 @@ def main():
     if args.memory:
         mem = _import_memory()
         profile = mem.load_profile()
-        memctx = MemoryCtx(store=mem.MemoryStore(embed), profile=profile, summary="")
+        memctx = MemoryCtx(store=mem.MemoryStore(
+            embed, relate_fn=lambda old, new: mem.relate(old, new, summary_chat)),
+            profile=profile, summary="")
         session_id = uuid.uuid4().hex[:8]
         print(f"[memory] on — {len(memctx.store.rows)} stored, "
               f"profile.md {'loaded' if profile else 'absent'}, session {session_id}")

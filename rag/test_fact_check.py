@@ -55,6 +55,10 @@ class FactCheckTests(unittest.TestCase):
         self.assertIn("views", fc.CHECK_SYSTEM.lower())
         self.assertIn("never flag", fc.CHECK_SYSTEM.lower())
 
+    def test_system_distinguishes_user_notes_from_camuss_facts(self):
+        self.assertIn("describe the USER", fc.CHECK_SYSTEM)
+        self.assertIn("never against Camus's life", fc.CHECK_SYSTEM)
+
     def test_all_models_fail_returns_draft(self):
         def fake(model, system, prompt):
             raise RuntimeError("boom")

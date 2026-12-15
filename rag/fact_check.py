@@ -75,6 +75,10 @@ CHECK_SYSTEM = (
     "Facts are checkable events, dates, names, places, works and who said what. Opinions, "
     "views, beliefs, jokes and self-deprecation are not facts: never flag a reply for "
     "disagreeing with, or going beyond, the views in CONTEXT.\n"
+    "Notes and earlier turns describe the USER, not Camus. A claim about the user (their name, "
+    "work, city, or plans) is judged only against those, never against Camus's life, and is "
+    "not an error merely because the notes are silent. An earlier CAMUS line is not evidence "
+    "of a fact about Camus.\n"
     'Answer with JSON only: {"ok": bool, "problem": str}. '
     "If ok is false, problem names the wrong claim and the correct fact in one sentence."
 )

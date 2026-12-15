@@ -82,10 +82,53 @@ MEM_THRESHOLD= float(os.environ.get("MEM_THRESHOLD", "0.52"))  # own floor, inde
 # ---- consolidation ----
 DEDUP_DROP   = 0.90   # >= : same memory. discard candidate, bump the original.
 DEDUP_MERGE  = 0.85   # >= : near-duplicate. revise the original rather than append.
+DEDUP_RELATE = 0.75   # >= : ask whether materially different text updates the original.
 PROMOTE_HITS = 2      # sightings needed to promote out of probation
 MAX_MEMORIES = int(os.environ.get("MAX_MEMORIES", "500"))
 
 KINDS = ("fact", "preference", "thread")
+
+
+RELATE_SYSTEM = """Two notes about the same person. Can both be true today? Answer with one word.
+DIFFERENT: both can be true today, even if they share a subject.
+SAME: they say the same thing, perhaps with more detail.
+UPDATE: the new note says the old one has ended or changed, so the old one is now false.
+
+OLD: The user has a dog.
+NEW: The user has a cat.
+DIFFERENT
+
+OLD: The user is writing a novel.
+NEW: The user is writing a thesis.
+DIFFERENT
+
+OLD: The user lives in Lyon.
+NEW: The user finds Lyon too hot.
+DIFFERENT
+
+OLD: The user works in a bank.
+NEW: The user left the bank.
+UPDATE
+
+OLD: The user lives in Lyon.
+NEW: The user lives in Rome now.
+UPDATE
+
+OLD: The user runs.
+NEW: The user runs every morning.
+SAME"""
+
+
+def relate(old, new, chat_fn):
+    """SAME | UPDATE | DIFFERENT, or "" if the model gave no clear one-word verdict.
+    UPDATE overwrites a memory, so only a verdict in first position counts."""
+    try:
+        reply = chat_fn([{"role": "system", "content": RELATE_SYSTEM},
+                         {"role": "user", "content": f"OLD: {old}\nNEW: {new}"}])
+    except Exception:
+        return ""
+    match = re.match(r"\W*(SAME|UPDATE|DIFFERENT)\b", str(reply).upper())
+    return match.group(1) if match else ""
 
 
 def doc_text(text: str, cue: str = "") -> str:
@@ -120,8 +163,9 @@ class MemoryStore:
     """jsonl + parallel float32 vector matrix, mirroring the KB layout."""
 
     def __init__(self, embed_fn, mem_path=MEM_PATH, vec_path=MEM_VEC_PATH,
-                 pending_path=PENDING_PATH):
+                 pending_path=PENDING_PATH, relate_fn=None):
         self.embed_fn = embed_fn
+        self.relate_fn = relate_fn
         self.mem_path, self.vec_path, self.pending_path = mem_path, vec_path, pending_path
         self.rows: list[dict] = []
         self.vecs: np.ndarray | None = None
@@ -163,8 +207,7 @@ class MemoryStore:
     # ---- retrieval ----
     def retrieve(self, query: str, top_k: int = MEM_TOP_K,
                  threshold: float = MEM_THRESHOLD) -> list[dict]:
-        """Top-k memories above threshold. Bumps last_seen/hits on what it returns,
-        so frequently-useful memories become durable and stale ones fade."""
+        """Top-k memories above threshold. Retrieval updates last_seen only."""
         if not self.rows or self.vecs is None:
             return []
         q = self.embed_fn(query, prefix="search_query: ")
@@ -174,7 +217,6 @@ class MemoryStore:
         for i in order:
             i = int(i)
             if sims[i] >= threshold:
-                self.rows[i]["hits"] = self.rows[i].get("hits", 0) + 1
                 self.rows[i]["last_seen"] = _now()
                 out.append(dict(self.rows[i], score=float(sims[i])))
         return out
@@ -187,9 +229,20 @@ class MemoryStore:
         i = int(np.argmax(sims))
         return i, float(sims[i])
 
+    def _relation(self, i: int, sim: float, text: str) -> str:
+        """SAME | UPDATE | DIFFERENT against row i, or "" when not asked or not answered."""
+        def norm(t):
+            return " ".join(t.casefold().split()).rstrip(".")
+        if i < 0 or sim < DEDUP_RELATE or not self.relate_fn or norm(self.rows[i]["text"]) == norm(text):
+            return ""
+        try:
+            return self.relate_fn(self.rows[i]["text"], text)
+        except Exception:
+            return ""
+
     def add(self, text: str, kind: str = "fact", session: str | None = None,
-            cue: str = "", vec: np.ndarray | None = None) -> str:
-        """Two-tier consolidation. Returns one of: 'added' | 'bumped' | 'merged'."""
+            cue: str = "", vec: np.ndarray | None = None, relation: str | None = None) -> str:
+        """Consolidate, then store. Returns 'added' | 'bumped' | 'merged' | 'updated'."""
         text = " ".join(text.split())
         cue = " ".join((cue or "").split())
         if not text:
@@ -202,12 +255,24 @@ class MemoryStore:
             vec = np.asarray(vec, dtype=np.float32)
         i, sim = self._closest(vec)
 
-        if sim >= DEDUP_DROP:                      # same thing said again
+        if relation is None:
+            relation = self._relation(i, sim, text)
+        if relation:
+            if relation == "UPDATE":
+                now = _now()
+                self.rows[i].update(text=text, cue=cue or self.rows[i].get("cue", ""), kind=kind, created=now,
+                                    last_seen=now, hits=1)
+                self.vecs[i] = vec
+                return "updated"
+            if relation == "DIFFERENT":
+                i = -1
+
+        if i >= 0 and sim >= DEDUP_DROP:            # same thing said again
             self.rows[i]["hits"] = self.rows[i].get("hits", 0) + 1
             self.rows[i]["last_seen"] = _now()
             return "bumped"
 
-        if sim >= DEDUP_MERGE:                     # near-twin: revise in place
+        if i >= 0 and (sim >= DEDUP_MERGE or relation == "SAME"):  # near-twin: revise in place
             if len(text) > len(self.rows[i]["text"]):   # prefer the fuller statement
                 self.rows[i]["text"] = text
                 if cue:
@@ -286,7 +351,7 @@ class MemoryStore:
             with open(self.pending_path, encoding="utf-8") as f:
                 pending = [json.loads(l) for l in f if l.strip()]
 
-        summary = {"staged": 0, "promoted": 0, "bumped": 0, "merged": 0}
+        summary = {"staged": 0, "promoted": 0, "bumped": 0, "merged": 0, "updated": 0}
         for c in candidates:
             text = " ".join(str(c.get("text", "")).split())
             kind = str(c.get("kind", "fact")).strip().lower()
@@ -299,8 +364,10 @@ class MemoryStore:
 
             # already in the live store? consolidate there instead of staging again
             i, sim = self._closest(vec)
-            if sim >= DEDUP_MERGE:
-                res = self.add(text, kind, session, cue, vec=vec)
+            # (a DIFFERENT fact that merely sounds alike still has to earn its place below)
+            relation = self._relation(i, sim, text)
+            if relation in ("SAME", "UPDATE") or (not relation and sim >= DEDUP_MERGE):
+                res = self.add(text, kind, session, cue, vec=vec, relation=relation)
                 summary[res if res in summary else "bumped"] += 1
                 continue
 
@@ -311,7 +378,10 @@ class MemoryStore:
                     hit = p
                     break
             if hit:
+                if session is not None and hit.get("session") == session:
+                    continue
                 hit["sightings"] = hit.get("sightings", 1) + 1
+                hit["session"] = session
                 if cue and not hit.get("cue"):
                     hit["cue"] = cue
                 if hit["sightings"] >= PROMOTE_HITS:
