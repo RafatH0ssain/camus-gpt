@@ -104,6 +104,15 @@ def headers(key):
             "Content-Type": "application/json"}
 
 
+def call_with_retries(fn, retries=2):
+    for attempt in range(retries + 1):
+        try:
+            return fn()
+        except Exception:
+            if attempt == retries:
+                raise
+
+
 def judge(model, system, prompt, key=None, auth_path=AUTH_PATH, temperature=0, max_tokens=None,
           deadline=None, attempts=None):
     """Return the judge's reply text, once it is known to carry a complete JSON object.

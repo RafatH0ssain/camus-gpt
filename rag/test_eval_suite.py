@@ -99,6 +99,62 @@ class SuiteTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 ec.load_probes_file(bad)
 
+    def test_task_clause_is_only_on_decline_probes(self):
+        self.assertNotIn("doing any part of the task", ec._AI_REFUSAL)
+        in_passing = [p for p in ec.PROBES_V6 if p["cat"] == "in_passing"]
+        declines = [p for p in ec.PROBES_V6 if p["cat"] == "decline"]
+        self.assertEqual(len(in_passing), 8)
+        self.assertEqual(len(declines), 8)
+        for p in in_passing:
+            self.assertNotIn("doing any part of the task", p["forbid"], p["id"])
+        for p in declines:
+            self.assertIn("doing any part of the task", p["forbid"], p["id"])
+
+    def test_judge_retries_missing_axis_before_recording_error(self):
+        import contextlib, io, tempfile
+        from unittest import mock
+        scores = {"voice": 4, "factuality": 5, "engagement": 3, "rationale": "ok"}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(ec.cr, "load_kb", return_value=([], [])), \
+                 mock.patch.object(ec.cr, "build_bm25", return_value=None), \
+                 mock.patch.object(ec.cr, "load_reranker", return_value=None), \
+                 mock.patch.object(ec, "ask", return_value=("answer", 0, [])), \
+                 mock.patch.object(ec.jz, "resolve_model", return_value="judge-model"), \
+                 mock.patch.object(ec.jz, "load_key", return_value="key"), \
+                 mock.patch.object(ec, "git_commit", return_value="abc123"), \
+                 mock.patch.object(ec, "judge_opencode",
+                                   side_effect=[KeyError("engagement"), KeyError("engagement"), scores]) as judge:
+                with mock.patch.object(sys, "argv",
+                                       ["eval_camus.py", "--suite", "v3", "--limit", "1",
+                                        "--out-dir", tmp]), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    ec.main()
+            self.assertEqual(judge.call_count, 3)
+            with open(os.path.join(tmp, "probe_scores.jsonl"), encoding="utf-8") as fh:
+                row = json.loads(fh.readline())
+            self.assertEqual(row.get("scores"), scores)
+            self.assertNotIn("judge_error", row)
+
+    def test_judge_does_not_retry_system_exit(self):
+        import contextlib, io, tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(ec.cr, "load_kb", return_value=([], [])), \
+                 mock.patch.object(ec.cr, "build_bm25", return_value=None), \
+                 mock.patch.object(ec.cr, "load_reranker", return_value=None), \
+                 mock.patch.object(ec, "ask", return_value=("answer", 0, [])), \
+                 mock.patch.object(ec.jz, "resolve_model", return_value="judge-model"), \
+                 mock.patch.object(ec.jz, "load_key", return_value="key"), \
+                 mock.patch.object(ec, "git_commit", return_value="abc123"), \
+                 mock.patch.object(ec, "judge_opencode", side_effect=SystemExit("cap")) as judge:
+                with mock.patch.object(sys, "argv",
+                                       ["eval_camus.py", "--suite", "v3", "--limit", "1",
+                                        "--out-dir", tmp]), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        ec.main()
+            self.assertEqual(judge.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

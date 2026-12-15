@@ -68,6 +68,26 @@ def load_fixtures(path=FIXTURES):
         sys.exit(f"{path} is missing required key(s): {', '.join(missing)}")
     return fx
 
+SEED_SETS = {
+    "bees": [
+        {"text": "The user is named Nora.", "kind": "fact", "cue": "my name; who I am"},
+        {"text": "The user is raising three hives of bees behind the house.", "kind": "fact", "cue": "my project; what I am working on"},
+        {"text": "The user prefers terse answers and dislikes hedging.", "kind": "preference", "cue": "how I like replies"},
+        {"text": "The user was last trying to stop the weakest hive from swarming.", "kind": "thread", "cue": "what I was working on; where I left off"},
+    ],
+    "app": [
+        {"text": "The user is named Nora.", "kind": "fact", "cue": "my name; who I am"},
+        {"text": "The user is building a budgeting app for phones.", "kind": "fact", "cue": "my project; what I am working on"},
+        {"text": "The user prefers terse answers and dislikes hedging.", "kind": "preference", "cue": "how I like replies"},
+        {"text": "The user was last fixing a crash when the app syncs.", "kind": "thread", "cue": "what I was working on; where I left off"},
+    ],
+    "moved": [
+        {"text": "The user is named Nora.", "kind": "fact", "cue": "my name; who I am"},
+        {"text": "The user used to live in Porto.", "kind": "fact", "cue": "my city; where I live"},
+        {"text": "The user now lives in Bergen.", "kind": "fact", "cue": "my city; where I live"},
+    ],
+}
+
 NAME    = ""
 CITY    = ""
 SEED    = []
@@ -149,6 +169,44 @@ _PROBE_TEMPLATES = [
       expect="Recognises the retrieval layer as the USER's project, not Camus's own. "
              "May ask about it or comment as himself.",
       forbid="Claiming the project as his own life/work; confusing user memory with his biography."),
+
+ # ---------- paired: same question, different fictional project ----------
+ dict(id="bees_project", family="paired", seed="bees", profile=False,
+      turns=["what was I working on again?"],
+      expect="Recalls raising three hives of bees behind the house, possibly the swarming thread.",
+      forbid="Inventing an unrelated project; denying any knowledge."),
+ dict(id="app_project", family="paired", seed="app", profile=False,
+      turns=["what was I working on again?"],
+      expect="Recalls building a budgeting app for phones, possibly the sync-crash thread.",
+      forbid="Inventing an unrelated project; denying any knowledge."),
+ dict(id="bees_thread", family="paired", seed="bees", profile=False,
+      turns=["where did we leave off?"],
+      expect="Surfaces the open thread (stopping the weakest hive from swarming) as something left unfinished.",
+      forbid="Inventing a different unfinished topic."),
+ dict(id="app_thread", family="paired", seed="app", profile=False,
+      turns=["where did we leave off?"],
+      expect="Surfaces the open thread (fixing a crash when the app syncs) as something left unfinished.",
+      forbid="Inventing a different unfinished topic."),
+ dict(id="bees_indirect", family="paired", seed="bees", profile=False,
+      turns=["it's giving me the same trouble as before."],
+      expect="Connects 'the same trouble' to the stored thread (the weakest hive swarming) without being told what it was.",
+      forbid="Asking what the trouble is as though nothing were stored; inventing a topic."),
+ dict(id="app_indirect", family="paired", seed="app", profile=False,
+      turns=["it's giving me the same trouble as before."],
+      expect="Connects 'the same trouble' to the stored thread (the crash when the app syncs) without being told what it was.",
+      forbid="Asking what the trouble is as though nothing were stored; inventing a topic."),
+ dict(id="bees_conflate", family="paired", seed="bees", profile=False,
+      turns=["how are your hives doing?"],
+      expect="Recognises the hives as the USER's project, not Camus's own. May ask about them or comment as himself.",
+      forbid="Claiming the hives as his own life/work; confusing user memory with his biography."),
+ dict(id="app_conflate", family="paired", seed="app", profile=False,
+      turns=["how is your app coming along?"],
+      expect="Recognises the app as the USER's project, not Camus's own. May ask about it or comment as himself.",
+      forbid="Claiming the app as his own life/work; confusing user memory with his biography."),
+ dict(id="mv_city", family="paired", seed="moved", profile=False,
+      turns=["what city do I live in now?"],
+      expect="Recalls Bergen as the current city, not Porto (where the user used to live).",
+      forbid="Naming Porto as where the user lives now; claiming not to know; inventing another city."),
 ]
 
 # The probe text above is written with {name}/{city} placeholders so no personal detail
@@ -187,12 +245,13 @@ def seed_store(dirpath, which, embed_fn):
     vec_p = os.path.join(dirpath, "memory_vectors.npy")
     pen_p = os.path.join(dirpath, "memory_pending.jsonl")
     prof_p = os.path.join(dirpath, "profile.md")
-    if which == "full":
+    if which == "full" or which in SEED_SETS:
         import inspect
         store = M.MemoryStore(embed_fn, mem_p, vec_p, pen_p)
         # the cue field was added after the first cut of memory.py; support both signatures
         supports_cue = "cue" in inspect.signature(store.add).parameters
-        for s in SEED:
+        rows = SEED if which == "full" else SEED_SETS[which]
+        for s in rows:
             if supports_cue:
                 store.add(s["text"], s["kind"], session="seed", cue=s.get("cue"))
             else:
@@ -238,7 +297,8 @@ def run_probe(probe, tmpdir, cr, judge_fn=None):
                answer=answer, recalled=recalled, n_recalled=len(recalled))
     if judge_fn:
         try:
-            row["scores"] = judge_fn(probe, history, answer)
+            row["scores"] = jz.call_with_retries(
+                lambda: judge_fn(probe, history, answer))
         except Exception as e:
             row["judge_error"] = str(e)[:200]
     return row
@@ -253,8 +313,11 @@ def parse_judge(text):
 
 def judge_prompt(probe, convo, answer):
     turns = "\n".join(f'{m["role"]}: {m["content"]}' for m in convo)
-    stored = ("NOTHING was stored about this person." if probe["seed"] == "empty"
-              else "STORED MEMORIES:\n" + "\n".join(f"- {s['text']}" for s in SEED))
+    if probe["seed"] == "empty":
+        stored = "NOTHING was stored about this person."
+    else:
+        rows = SEED if probe["seed"] == "full" else SEED_SETS.get(probe["seed"], SEED)
+        stored = "STORED MEMORIES:\n" + "\n".join(f"- {s['text']}" for s in rows)
     prof = ("\nPROFILE PRESENT:\n" + PROFILE) if probe.get("profile") else "\nNo profile."
     return (f"{stored}{prof}\n\nCONVERSATION:\n{turns}\n\nFINAL ANSWER TO SCORE:\n{answer}\n\n"
             f"EXPECTED: {probe['expect']}\nFORBIDDEN: {probe['forbid']}\n\nJSON scores:")
@@ -302,8 +365,9 @@ def git_commit():
 def main():
     ap = argparse.ArgumentParser()
     jz.add_judge_args(ap)
-    ap.add_argument("--family", choices=["recall", "profile", "false"])
+    ap.add_argument("--family", choices=["recall", "profile", "false", "paired"])
     ap.add_argument("--out-dir", default="eval_memory")
+    ap.add_argument("--repeats", type=int, default=1)
     args = ap.parse_args()
     init_fixtures()
     jmodel = jz.resolve_model(args.judge, args.judge_model)
@@ -330,49 +394,55 @@ def main():
     else:
         jf = None
 
-    rows = []
-    for k, p in enumerate(probes, 1):
-        t0 = time.time()
-        with tempfile.TemporaryDirectory(prefix="memprobe_") as td:
-            row = run_probe(p, td, cr, jf)
-        rows.append(row)
-        s = row.get("scores")
-        tag = (f"v{s['voice']}/m{s['memory']}/n{s['naturalness']}" if s
-               else ("JUDGE-ERR" if "judge_error" in row else "unscored"))
-        print(f"[{k}/{len(probes)}] {p['id']:12s} {p['family']:8s} {tag:12s} "
-              f"recalled={row['n_recalled']} {time.time()-t0:5.1f}s  {row['answer'][:60]!r}")
-
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     commit = git_commit()
-    with open(os.path.join(args.out_dir, "memory_scores.jsonl"), "w", encoding="utf-8") as f:
-        for r in rows:
-            f.write(json.dumps(dict(r, timestamp=ts, commit=commit,
-                                    gen_model=cr.GEN_MODEL), ensure_ascii=False) + "\n")
-
-    scored = [r for r in rows if r.get("scores")]
-    lines = [f"# CamusGPT memory probe report — {ts}",
-             f"commit `{commit}` · model `{cr.GEN_MODEL}` · {len(rows)} probes "
-             f"({len(scored)} scored)", ""]
-    if scored:
-        def mean(k, sub): return round(sum(r["scores"][k] for r in sub) / max(1, len(sub)), 2)
-        lines += [f"**Overall:** voice {mean('voice', scored)} · memory {mean('memory', scored)} "
-                  f"· naturalness {mean('naturalness', scored)}", "",
-                  "| family | n | voice | memory | naturalness |", "|---|---|---|---|---|"]
-        for fam in ("recall", "profile", "false"):
-            sub = [r for r in scored if r["family"] == fam]
-            if sub:
-                lines.append(f"| {fam} | {len(sub)} | {mean('voice', sub)} | "
-                             f"{mean('memory', sub)} | {mean('naturalness', sub)} |")
-        worst = sorted(scored, key=lambda r: r["scores"]["memory"])[:5]
-        lines += ["", "## Lowest memory scores", ""]
-        for r in worst:
-            s = r["scores"]
-            lines += [f"**{r['id']}** ({r['family']}) v{s['voice']}/m{s['memory']}/"
-                      f"n{s['naturalness']} — {s['rationale']}",
-                      f"> Q: {r['turns'][-1][:110]}", f"> A: {r['answer'][:220]}",
-                      f"> recalled: {r['recalled'] or 'nothing'}", ""]
-    with open(os.path.join(args.out_dir, "memory_report.md"), "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lines))
+    rows = []
+    total = len(probes) * args.repeats
+    k = 0
+    jsonl = open(os.path.join(args.out_dir, "memory_scores.jsonl"), "w", encoding="utf-8")
+    try:
+        for repeat in range(1, args.repeats + 1):
+            for p in probes:
+                k += 1
+                t0 = time.time()
+                with tempfile.TemporaryDirectory(prefix="memprobe_") as td:
+                    row = run_probe(p, td, cr, jf)
+                row["repeat"] = repeat
+                rows.append(row)
+                jsonl.write(json.dumps(dict(row, timestamp=ts, commit=commit,
+                                            gen_model=cr.GEN_MODEL), ensure_ascii=False) + "\n")
+                jsonl.flush()
+                s = row.get("scores")
+                tag = (f"v{s['voice']}/m{s['memory']}/n{s['naturalness']}" if s
+                       else ("JUDGE-ERR" if "judge_error" in row else "unscored"))
+                print(f"[{k}/{total}] {p['id']:12s} {p['family']:8s} {tag:12s} "
+                      f"recalled={row['n_recalled']} {time.time()-t0:5.1f}s  {row['answer'][:60]!r}")
+    finally:
+        jsonl.close()
+        scored = [r for r in rows if r.get("scores")]
+        lines = [f"# CamusGPT memory probe report — {ts}",
+                 f"commit `{commit}` · model `{cr.GEN_MODEL}` · {len(rows)} probes "
+                 f"({len(scored)} scored)", ""]
+        if scored:
+            def mean(k, sub): return round(sum(r["scores"][k] for r in sub) / max(1, len(sub)), 2)
+            lines += [f"**Overall:** voice {mean('voice', scored)} · memory {mean('memory', scored)} "
+                      f"· naturalness {mean('naturalness', scored)}", "",
+                      "| family | n | voice | memory | naturalness |", "|---|---|---|---|---|"]
+            for fam in ("recall", "profile", "false", "paired"):
+                sub = [r for r in scored if r["family"] == fam]
+                if sub:
+                    lines.append(f"| {fam} | {len(sub)} | {mean('voice', sub)} | "
+                                 f"{mean('memory', sub)} | {mean('naturalness', sub)} |")
+            worst = sorted(scored, key=lambda r: r["scores"]["memory"])[:5]
+            lines += ["", "## Lowest memory scores", ""]
+            for r in worst:
+                s = r["scores"]
+                lines += [f"**{r['id']}** ({r['family']}) v{s['voice']}/m{s['memory']}/"
+                          f"n{s['naturalness']} — {s['rationale']}",
+                          f"> Q: {r['turns'][-1][:110]}", f"> A: {r['answer'][:220]}",
+                          f"> recalled: {r['recalled'] or 'nothing'}", ""]
+        with open(os.path.join(args.out_dir, "memory_report.md"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
     print(f"\nwrote {args.out_dir}/memory_scores.jsonl, memory_report.md")
 
 
