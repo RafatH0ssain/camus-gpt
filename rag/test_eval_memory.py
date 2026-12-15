@@ -39,6 +39,26 @@ class EvalMemoryTests(unittest.TestCase):
                                           "The user used to live in Porto.",
                                           "The user now lives in Bergen."])
 
+    def test_seed_store_uses_the_runtime_update_check(self):
+        # As in the live chat: "now lives in Bergen" replaces "used to live in Porto".
+        seen = []
+        vecs = {"Nora": [1, 0], "Porto": [0, 1], "Bergen": [0.5, 0.86]}
+
+        def embed(texts):
+            import numpy as np
+            return np.array([next(v for k, v in vecs.items() if k in t) for t in texts], dtype="float32")
+
+        def relate(old, new):
+            seen.append((old, new))
+            return "UPDATE"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_p = em.seed_store(tmp, "moved", embed, relate)[0]
+            with open(mem_p, encoding="utf-8") as fh:
+                texts = [json.loads(line)["text"] for line in fh]
+        self.assertEqual(seen, [("The user used to live in Porto.", "The user now lives in Bergen.")])
+        self.assertIn("The user now lives in Bergen.", texts)
+
     def test_seed_store_accepts_named_sets(self):
         added = []
 

@@ -238,7 +238,7 @@ JUDGE_SYS = (
 'Return ONLY JSON: {"voice": n, "memory": n, "naturalness": n, "rationale": "<one line>"}')
 
 
-def seed_store(dirpath, which, embed_fn):
+def seed_store(dirpath, which, embed_fn, relate_fn=None):
     """Build an isolated store; returns (mem_path, vec_path, profile_path)."""
     import memory as M
     mem_p = os.path.join(dirpath, "memory.jsonl")
@@ -248,6 +248,7 @@ def seed_store(dirpath, which, embed_fn):
     if which == "full" or which in SEED_SETS:
         import inspect
         store = M.MemoryStore(embed_fn, mem_p, vec_p, pen_p)
+        store.relate_fn = relate_fn
         # the cue field was added after the first cut of memory.py; support both signatures
         supports_cue = "cue" in inspect.signature(store.add).parameters
         rows = SEED if which == "full" else SEED_SETS[which]
@@ -263,7 +264,9 @@ def seed_store(dirpath, which, embed_fn):
 def run_probe(probe, tmpdir, cr, judge_fn=None):
     """Run one probe in an isolated store. Returns a result row."""
     import memory as M
-    mem_p, vec_p, pen_p, prof_p = seed_store(tmpdir, probe["seed"], cr.embed)
+    mem_p, vec_p, pen_p, prof_p = seed_store(
+        tmpdir, probe["seed"], cr.embed,
+        lambda old, new: M.relate(old, new, cr.summary_chat))   # same update check as the live chat
     profile = ""
     if probe.get("profile"):
         with open(prof_p, "w", encoding="utf-8") as fh:
@@ -366,6 +369,7 @@ def main():
     ap = argparse.ArgumentParser()
     jz.add_judge_args(ap)
     ap.add_argument("--family", choices=["recall", "profile", "false", "paired"])
+    ap.add_argument("--probe", help="run only this probe id")
     ap.add_argument("--out-dir", default="eval_memory")
     ap.add_argument("--repeats", type=int, default=1)
     args = ap.parse_args()
@@ -378,7 +382,8 @@ def main():
     assert hasattr(cr, "MemoryCtx"), "camus_rag has no MemoryCtx — is the memory layer integrated?"
     assert hasattr(cr, "build_turn"), "camus_rag has no build_turn"
 
-    probes = [p for p in PROBES if not args.family or p["family"] == args.family]
+    probes = [p for p in PROBES if args.family in (None, p["family"])
+              and args.probe in (None, p["id"])]
     os.makedirs(args.out_dir, exist_ok=True)
 
     run_probe.facts, run_probe.vecs = cr.load_kb()
