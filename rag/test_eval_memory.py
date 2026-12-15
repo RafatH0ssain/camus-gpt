@@ -42,11 +42,11 @@ class EvalMemoryTests(unittest.TestCase):
     def test_seed_store_uses_the_runtime_update_check(self):
         # As in the live chat: "now lives in Bergen" replaces "used to live in Porto".
         seen = []
-        vecs = {"Nora": [1, 0], "Porto": [0, 1], "Bergen": [0.5, 0.86]}
+        vecs = {"Nora": [1, 0], "Porto": [0, 1], "Bergen": [0.6, 0.8]}
 
-        def embed(texts):
+        def embed(text, prefix=""):
             import numpy as np
-            return np.array([next(v for k, v in vecs.items() if k in t) for t in texts], dtype="float32")
+            return np.array(next(v for k, v in vecs.items() if k in text), dtype="float32")
 
         def relate(old, new):
             seen.append((old, new))
