@@ -316,12 +316,14 @@ def parse_judge(text):
 
 def judge_prompt(probe, convo, answer):
     turns = "\n".join(f'{m["role"]}: {m["content"]}' for m in convo)
-    if probe["seed"] == "empty":
+    if probe["seed"] == "empty" and probe.get("profile"):
+        stored = "No separate memories, only the profile below."
+    elif probe["seed"] == "empty":
         stored = "NOTHING was stored about this person."
     else:
         rows = SEED if probe["seed"] == "full" else SEED_SETS.get(probe["seed"], SEED)
         stored = "STORED MEMORIES:\n" + "\n".join(f"- {s['text']}" for s in rows)
-    prof = ("\nPROFILE PRESENT:\n" + PROFILE) if probe.get("profile") else "\nNo profile."
+    prof = ("\nPROFILE PRESENT (things this person told Camus earlier):\n" + PROFILE) if probe.get("profile") else "\nNo profile."
     return (f"{stored}{prof}\n\nCONVERSATION:\n{turns}\n\nFINAL ANSWER TO SCORE:\n{answer}\n\n"
             f"EXPECTED: {probe['expect']}\nFORBIDDEN: {probe['forbid']}\n\nJSON scores:")
 

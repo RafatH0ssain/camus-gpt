@@ -131,6 +131,10 @@ class EvalMemoryTests(unittest.TestCase):
         self.assertIn("FIXTURE_ONLY", full)
         empty = em.judge_prompt(dict(base, id="e", seed="empty"), [], "a")
         self.assertIn("NOTHING", empty)
+        # A profile is what the user said earlier: "you told me" is then true, not invented.
+        prof = em.judge_prompt(dict(base, id="p", seed="empty", profile=True), [], "a")
+        self.assertNotIn("NOTHING", prof)
+        self.assertIn("told Camus earlier", prof)
 
     def _fake_cr(self):
         return types.SimpleNamespace(
