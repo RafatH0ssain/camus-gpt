@@ -164,7 +164,7 @@ class TestV3Notebooks(unittest.TestCase):
             self.assertIn('man["sets"][PHASE2_SET]', p2)
             # each Phase 2 set writes its own guardrail adapter, so a retrain never
             # overwrites the adapter behind an earlier model
-            self.assertIn('{"phase2": "", "phase2_v4": "_v4", "phase2_v5": "_v5", "phase2_v6": "_v6", "phase2_v7": "_v7", "phase2_v8": "_v8", "phase2_v9": "_v9", "phase2_v10": "_v10", "phase2_v11": "_v11", "phase2_v12": "_v12"}[PHASE2_SET]', p2)
+            self.assertIn('{"phase2": "", "phase2_v4": "_v4", "phase2_v5": "_v5", "phase2_v6": "_v6", "phase2_v7": "_v7", "phase2_v8": "_v8", "phase2_v9": "_v9", "phase2_v10": "_v10", "phase2_v11": "_v11", "phase2_v12": "_v12", "phase2_v13": "_v13"}[PHASE2_SET]', p2)
             self.assertIn("LORA_R = 16", p2)
             self.assertIn("CHECK 2b", p2)
             self.assertLess(p2.index("model.save_pretrained(GUARD_ADAPTER)"), p2.index("CHECK 2b"))
@@ -173,6 +173,81 @@ class TestV3Notebooks(unittest.TestCase):
                         "camus_analysis.jsonl", "camus_multiturn.jsonl",
                         "camus_phase3.jsonl"):
                 self.assertNotIn(old, p2, f"{NOTEBOOKS[1]} still loads {old} directly")
+
+    def test_phase2_v13_selected_and_suffix_mapped(self):
+        p2 = cell_text(load(NOTEBOOKS[1]))
+        self.assertIn('PHASE2_SET = os.environ.get("PHASE2_SET", "phase2_v13")', p2)
+        self.assertIn('"phase2_v13": "_v13"', p2)
+        ex = cell_text(load(NOTEBOOKS[2]))
+        self.assertIn('PHASE2_SET = os.environ.get("PHASE2_SET", "phase2_v13")', ex)
+        self.assertIn('USE_DPO = os.environ.get("USE_DPO", "0") == "1"', ex)
+        self.assertIn('"phase2_v13": "camus13"', ex)
+        self.assertIn('"phase2_v13": "_v13"', ex)
+
+    def test_drive_mount_is_guarded_in_phase2_and_export(self):
+        for name in NOTEBOOKS[1:]:
+            text = cell_text(load(name))
+            with self.subTest(notebook=name):
+                self.assertIn('if not os.path.exists("/content/drive/MyDrive"):', text)
+                self.assertIn('    drive.mount("/content/drive")', text)
+                self.assertNotIn('from google.colab import drive\ndrive.mount("/content/drive")', text)
+
+    def test_phase2_recipe_is_hashed_into_checkpoints_and_drives_sftconfig(self):
+        p2 = cell_text(load(NOTEBOOKS[1]))
+        for key in ("lora_r", "lora_alpha", "use_rslora", "lora_dropout",
+                    "learning_rate", "scheduler", "warmup_steps", "weight_decay",
+                    "epochs", "batch", "grad_accum", "neftune_noise_alpha",
+                    "max_grad_norm", "optim", "max_seq", "seed"):
+            with self.subTest(key=key):
+                self.assertIn(f'"{key}":', p2)
+        self.assertIn('"max_grad_norm": 1.0', p2)
+        self.assertIn('RECIPE_SHA = hashlib.sha256(json.dumps(RECIPE, sort_keys=True).encode("utf-8")).hexdigest()[:8]', p2)
+        self.assertIn('CKPT_DIR = f"{DRIVE}/checkpoints/phase2_{CORPUS_SHA}_{PHASE1_CORPUS}_{P1_SHA}_{RECIPE_SHA}"', p2)
+        self.assertIn('print("RECIPE:", RECIPE)', p2)
+        self.assertLess(p2.index("RECIPE = {"), p2.index("trainer = SFTTrainer("))
+        for assignment in (
+                'max_seq_length = RECIPE["max_seq"]',
+                'per_device_train_batch_size = RECIPE["batch"]',
+                'gradient_accumulation_steps = RECIPE["grad_accum"]',
+                'warmup_steps = RECIPE["warmup_steps"]',
+                'num_train_epochs = RECIPE["epochs"]',
+                'learning_rate = RECIPE["learning_rate"]',
+                'lr_scheduler_type = RECIPE["scheduler"]',
+                'weight_decay = RECIPE["weight_decay"]',
+                'optim = RECIPE["optim"]',
+                'neftune_noise_alpha = RECIPE["neftune_noise_alpha"]',
+                'max_grad_norm = RECIPE["max_grad_norm"]',
+                'seed = RECIPE["seed"]'):
+            with self.subTest(assignment=assignment):
+                self.assertIn(assignment, p2)
+
+    def test_phase2_resume_is_explicit(self):
+        p2 = cell_text(load(NOTEBOOKS[1]))
+        self.assertIn('RESUME = os.environ.get("RESUME", "0") == "1"', p2)
+        self.assertIn("if ckpt and not RESUME:", p2)
+        self.assertIn("Set RESUME=1", p2)
+        self.assertIn("delete the folder", p2)
+        self.assertIn("resume_from_checkpoint=ckpt or False", p2)
+
+    def test_phase2_persists_train_log_and_refuses_overwrite(self):
+        p2 = cell_text(load(NOTEBOOKS[1]))
+        self.assertIn('if os.path.exists(f"{GUARD_ADAPTER}/adapter_model.safetensors") and os.environ.get("OVERWRITE") != "1":', p2)
+        self.assertIn("train_log.json", p2)
+        for entry in ('"RECIPE": RECIPE', '"CORPUS_SHA": CORPUS_SHA',
+                      '"P1_SHA": P1_SHA', '"log_history": trainer.state.log_history'):
+            with self.subTest(entry=entry):
+                self.assertIn(entry, p2)
+        for pkg in ("torch", "transformers", "trl", "peft", "unsloth"):
+            with self.subTest(package=pkg):
+                self.assertIn(f'"{pkg}": {pkg}.__version__', p2)
+        self.assertLess(p2.index("model.save_pretrained(GUARD_ADAPTER)"),
+                        p2.index("train_log.json"))
+
+    def test_phase2_dpo_is_opt_in_and_sft_fallback_sets_default_adapter(self):
+        p2 = cell_text(load(NOTEBOOKS[1]))
+        self.assertIn('DPO_SET     = os.environ.get("DPO_SET") or None', p2)
+        self.assertIn("camus13 is SFT-only; DPO has to beat its own SFT checkpoint first.", p2)
+        self.assertIn('else:\n    model.set_adapter("default")\n    print("DPO skipped', p2)
 
     def test_dpo_pass_uses_the_sft_adapter_as_reference_and_export_follows_it(self):
         p2 = cell_text(load(NOTEBOOKS[1]))
