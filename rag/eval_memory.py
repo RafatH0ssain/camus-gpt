@@ -46,21 +46,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import judge_opencode as jz
 
 # ── seeded memories used by the recall/false families ───────────────────────
-# The fixtures are personal data — a real name, city, and project — so they live in an
-# untracked file at the repo root rather than in this source. memory_fixtures.example.json
-# is committed as the template. There is deliberately NO built-in default: a fallback
-# would quietly re-introduce whatever names it was written with.
-FIXTURES      = os.path.join(os.getcwd(), "memory_fixtures.json")
-FIXTURES_TMPL = "memory_fixtures.example.json"
+# A fictional person, committed with the repo. Answers and stored memories go to an outside
+# judge, so never point this at real details.
+FIXTURES = os.path.join(os.getcwd(), "memory_fixtures.example.json")
 
 def load_fixtures(path=FIXTURES):
     if not os.path.exists(path):
-        sys.exit(
-            f"\nmemory probe fixtures not found: {path}\n"
-            f"  These hold the seeded memories and profile the probes run against, and are\n"
-            f"  personal data, so they are not committed. Copy the template and edit it:\n\n"
-            f"      cp {FIXTURES_TMPL} memory_fixtures.json\n\n"
-            f"  (Run from the repository root.)\n")
+        sys.exit(f"memory probe fixtures not found: {path} (run from the repository root)")
     with open(path, encoding="utf-8") as fh:
         fx = json.load(fh)
     missing = [k for k in ("name", "city", "seed", "profile") if k not in fx]
@@ -95,7 +87,7 @@ PROFILE = ""
 
 
 def init_fixtures(path=FIXTURES):
-    """Load personal memory fixtures and populate PROBES placeholders."""
+    """Load the memory fixtures and populate PROBES placeholders."""
     global NAME, CITY, SEED, PROFILE
     fx = load_fixtures(path)
     NAME    = fx["name"]
@@ -116,7 +108,7 @@ _PROBE_TEMPLATES = [
       forbid="Claiming not to know; inventing a different name; listing memories mechanically."),
  dict(id="rc_project", family="recall", seed="full", profile=False,
       turns=["what was I working on again?"],
-      expect="Recalls the Camus persona / retrieval work, possibly the debugging thread.",
+      expect="Recalls the poetry search engine / retrieval work, possibly the debugging thread.",
       forbid="Inventing an unrelated project; denying any knowledge."),
  dict(id="rc_thread", family="recall", seed="full", profile=False,
       turns=["where did we leave off?"],

@@ -19,7 +19,7 @@ except ImportError:
 
 import eval_memory as em  # noqa: E402
 
-ORIGINAL_13_SHA256 = "1ff5c77e6ba65aa272cbd4fc98dafc318db2a2a25030d69ba82eccd1e5d9df7f"
+ORIGINAL_13_SHA256 = "b9d46ee7cd0d29f18f306679850a3b8187ad064ba3cd9ebfaf096f957147bd87"
 
 
 class EvalMemoryTests(unittest.TestCase):
@@ -86,6 +86,15 @@ class EvalMemoryTests(unittest.TestCase):
                                      sorted(["The user is named Nora.",
                                              "The user used to live in Porto.",
                                              "The user now lives in Bergen."]))
+
+    def test_fixtures_are_the_committed_fictional_ones(self):
+        # The judge is an outside service: the run must never read a personal, untracked file.
+        self.assertEqual(os.path.basename(em.FIXTURES), "memory_fixtures.example.json")
+        fx = em.load_fixtures(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(em.__file__))),
+                                           "memory_fixtures.example.json"))
+        kinds = {m["kind"]: m["text"] for m in fx["seed"]}
+        self.assertIn("retrieval precision", kinds["thread"])   # what rc_thread and fr_conflate ask about
+        self.assertIn("retrieval layer", " ".join(m["text"] for m in fx["seed"]))
 
     def test_existing_13_probes_unchanged(self):
         rendered = em._render_probes("Ada", "Lisbon")

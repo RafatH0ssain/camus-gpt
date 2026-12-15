@@ -96,8 +96,8 @@ eval/archive/*
 data/live_flags*.jsonl
 # Human A/B evaluation sessions — real conversations, never published.
 /eval_human/
-# Probe fixtures: a real name, city, and project. memory_fixtures.example.json
-# is committed as the template.
+# Old personal probe fixtures, no longer read. The evals use the fictional
+# memory_fixtures.example.json.
 /memory_fixtures.json
 
 # Primary sources (copyrighted books) and anything mined from them — local only.

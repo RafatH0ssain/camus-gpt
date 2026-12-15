@@ -8,7 +8,7 @@
       "cue": "my name; who I am"
     },
     {
-      "text": "The user is building a poetry search engine.",
+      "text": "The user is building a poetry search engine with a retrieval layer.",
       "kind": "fact",
       "cue": "my project; what I am building"
     },
@@ -18,7 +18,7 @@
       "cue": "how I like replies"
     },
     {
-      "text": "The user was last debugging tokenizer edge cases.",
+      "text": "The user was last debugging retrieval precision.",
       "kind": "thread",
       "cue": "what I was working on; where I left off"
     }
