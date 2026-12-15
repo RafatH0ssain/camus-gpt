@@ -88,6 +88,12 @@ MAX_MEMORIES = int(os.environ.get("MAX_MEMORIES", "500"))
 
 KINDS = ("fact", "preference", "thread")
 
+# "Where did we leave off?" names no topic, so its similarity to the open thread (~0.51) is no
+# better than an unrelated question's. lazy: a phrase list; other wordings still rely on the
+# similarity floor. Upgrade: an intent check by the helper model.
+_LEFT_OFF_RE = re.compile(r"\bwhere (were we\b|did we (leave|stop|end))|\b(leave|left) off\b"
+                          r"|\bpick (it |this |things )?(back )?up where\b|\bwhat were we\b", re.I)
+
 
 RELATE_SYSTEM = """Two notes about the same person. Can both be true today? Answer with one word.
 DIFFERENT: both can be true today, even if they share a subject.
@@ -217,6 +223,12 @@ class MemoryStore:
         for i in order:
             i = int(i)
             if sims[i] >= threshold:
+                self.rows[i]["last_seen"] = _now()
+                out.append(dict(self.rows[i], score=float(sims[i])))
+        if _LEFT_OFF_RE.search(query) and not any(m.get("kind") == "thread" for m in out):
+            threads = [i for i, r in enumerate(self.rows) if r.get("kind") == "thread"]
+            if threads:
+                i = max(threads, key=lambda i: (self.rows[i].get("created", ""), i))
                 self.rows[i]["last_seen"] = _now()
                 out.append(dict(self.rows[i], score=float(sims[i])))
         return out

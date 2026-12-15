@@ -85,6 +85,33 @@ class MemoryStoreTests(unittest.TestCase):
         self.assertEqual(s.rows[0]["hits"], 1)
         self.assertEqual(s.rows[1]["hits"], 1)
 
+    def test_asking_where_we_left_off_recalls_the_newest_thread(self):
+        s = self.store({"swarm": [1.0, 0.0, 0.0, 0.0], "fence": [0.0, 1.0, 0.0, 0.0],
+                        "hives": [0.0, 0.0, 1.0, 0.0]})
+        s.add("The user was trying to stop a swarm.", kind="thread")
+        s.add("The user was mending the fence.", kind="thread")
+        s.add("The user keeps hives.", kind="fact")
+        s.rows[0]["created"], s.rows[1]["created"] = "2026-01-01", "2026-02-01"
+        for q in ("where did we leave off?", "Where were we?", "let's pick up where we stopped",
+                  "what were we talking about?"):
+            hits = s.retrieve(q)
+            self.assertEqual([h["text"] for h in hits], ["The user was mending the fence."], q)
+            self.assertIn("score", hits[0])
+
+    def test_other_questions_do_not_pull_in_a_thread(self):
+        s = self.store({"swarm": [1.0, 0.0, 0.0, 0.0]})
+        s.add("The user was trying to stop a swarm.", kind="thread")
+        for q in ("where did we go wrong as a species?", "where were you born?", "hey",
+                  "what happened the last time you saw Sartre?"):
+            self.assertEqual(s.retrieve(q), [], q)
+        s.rows[0]["kind"] = "fact"
+        self.assertEqual(s.retrieve("where did we leave off?"), [])
+
+    def test_a_thread_already_recalled_is_not_added_twice(self):
+        s = self.store({"swarm": [1.0, 0.0, 0.0, 0.0], "leave off": [1.0, 0.0, 0.0, 0.0]})
+        s.add("The user was trying to stop a swarm.", kind="thread")
+        self.assertEqual(len(s.retrieve("where did we leave off?")), 1)
+
     def test_relate_update_replaces_high_similarity_memory(self):
         s = self.store({"montreal": [1.0, 0.0, 0.0, 0.0]})
         s.add("The user lives in Montreal.", kind="fact")
