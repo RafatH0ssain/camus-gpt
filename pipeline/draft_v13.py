@@ -19,7 +19,8 @@ import judge_opencode as jz
 import memory as mem_mod
 
 OUT = cd.ROOT / "data" / "drafts" / "v13"
-MODEL = "deepseek-v4-pro"
+MODEL = "deepseek-v4-pro"          # his replies
+SCENARIO_MODEL = "deepseek-v4.1-flash"
 CHECKER = "mimo-v2.6-flash"
 PER_CALL = 6
 
@@ -31,10 +32,10 @@ SHAPE = ('Each item: {"name": str, "profile": str, "memories": [{"text": "The us
 # category: (rows, what the scenario must look like, what the reply must do)
 CATEGORIES = {
     "recall": (24, "2 to 4 memories incl. a project and a thread. The user asks directly what they told him, "
-               "are making, studying or planning. Vary the question a lot.",
+               "are making, studying or planning. In most rows the question must not name the thing. Vary the wording a lot.",
                "Name the stored thing plainly, with its real detail. Never deny knowing it."),
     "thread": (20, "2 to 4 memories, one of kind thread. The user asks how far they had got or where the last "
-               "talk ended, each in a different wording.",
+               "talk ended, each in a different wording. In most rows the question must not name the thing.",
                "Name the unfinished thing specifically."),
     "indirect": (24, "2 to 4 memories, one of kind thread. The user alludes to it without naming it (still stuck, "
                  "it happened again, finally sorted it, gave up on it).",
@@ -115,7 +116,7 @@ def scenarios():
             avoid = "; ".join(r["user"] for r in rows)
             try:
                 got = jz.first_json_object(jz.judge(
-                    MODEL, SCENARIO_SYS, f"Category: {shape}\nWrite {want} rows, one per topic, in this order: {topics}."
+                    SCENARIO_MODEL, SCENARIO_SYS, f"Category: {shape}\nWrite {want} rows, one per topic, in this order: {topics}."
                     f"\nQuestions already used, do not repeat or paraphrase: {avoid}\nProjects already used, choose others: {used}",
                     temperature=1.0, max_tokens=9000)).get("rows", [])
             except Exception as e:  # noqa: BLE001 - try the next batch
