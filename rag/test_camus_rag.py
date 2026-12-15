@@ -443,22 +443,19 @@ class CheckedReplyTests(unittest.TestCase):
         self.assertNotIn("Happiness is the aim.", ctx)
         self.assertIn(cr.CORE[:80], ctx)
 
-    def test_check_context_has_user_memory_and_earlier_turns(self):
-        turn = cr.Turn(messages=[{"role": "system", "content": "full prompt"},
+    def test_check_context_never_carries_the_users_notes_or_earlier_turns(self):
+        turn = cr.Turn(messages=[{"role": "system", "content": "full prompt. The user works in baking."},
                                 {"role": "user", "content": "I bake."},
                                 {"role": "assistant", "content": "You bake."},
                                 {"role": "user", "content": "what did I say my work was?"}],
-                       opts={"temperature": 0.5}, hits=[], mem_block="The user works in baking.")
+                       opts={"temperature": 0.5}, hits=[])
         check = mock.Mock(return_value={"ok": True, "problem": "", "model": "beam-free"})
         with mock.patch.object(cr, "FACT_CHECK", True), mock.patch.object(cr, "FACT_CHECK_LOG", None), \
              mock.patch.object(cr.fact_check, "needs_fact_check", return_value=True):
             cr.checked_reply(turn, "what did I say my work was?",
                              self._gen("Baking; up at four every morning."), check=check)
         ctx = check.call_args.args[2]
-        self.assertIn("NOTES ABOUT THE USER", ctx)
-        self.assertIn("The user works in baking.", ctx)
-        self.assertIn("USER: I bake.", ctx)
-        self.assertIn("CAMUS: You bake.", ctx)
+        self.assertEqual(ctx, cr.CORE)
 
     def test_short_claiming_message_is_not_skipped(self):
         turn = self._turn()

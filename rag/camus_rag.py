@@ -402,18 +402,10 @@ def checked_reply(turn, user_msg, generate, check=None, meta_out=None):
 
     # The checker sees the identity card and retrieved FACTS only: views are opinions, and
     # checking a reply against them flattens his voice into the KB's paraphrases.
+    # Never add the user's profile, memories or earlier turns: the checker is an outside service.
     facts = [h for h in (turn.hits or []) if h.get("type") == "fact"]
     context = CORE + ("\n\nFacts about your life:\n" + "\n".join(f"- {h['text']}" for h in facts)
                       if facts else "")
-    mem_block = getattr(turn, "mem_block", "")
-    if mem_block:
-        context += "\n\nNOTES ABOUT THE USER (the person Camus is talking to, not Camus):" + mem_block
-    earlier = []
-    for message in turn.messages[1:-1] if len(turn.messages) > 2 else []:
-        role = "USER" if message.get("role") == "user" else "CAMUS"
-        earlier.append(f"{role}: {message.get('content', '')}")
-    if earlier:
-        context += "\n\nEARLIER IN THIS CONVERSATION:\n" + "\n".join(earlier[-6:])
 
     t0 = time.monotonic()
     result = check(user_msg, draft, context)
@@ -485,7 +477,6 @@ class Turn:
     self_ref: bool = False             # the message asked about the USER, not about Camus
     kb_suppressed: bool = False        # self_ref fired AND memory had something -> KB dropped
     task: bool = False                 # task turn (is_task) -> skips fact check
-    mem_block: str = ""                # memory and rolling-summary prompt blocks
 
 def build_turn(user_msg, history, facts, vecs, bm25=None, ce=None, debug=False,
                memory=None, summary=""):
@@ -557,8 +548,7 @@ def build_turn(user_msg, history, facts, vecs, bm25=None, ce=None, debug=False,
                 + history[-HIST_WINDOW:]
                 + [{"role":"user","content":user_msg}])
     return Turn(messages=messages, opts=opts, hits=hits, memories=mems,
-                self_ref=self_ref, kb_suppressed=kb_suppressed, task=task,
-                mem_block=mem_block + summary_block)
+                self_ref=self_ref, kb_suppressed=kb_suppressed, task=task)
 
 def fold_evicted(history, summary, chat_fn=None):
     """Once history passes HIST_WINDOW, fold its oldest EVICT_EXCHANGES exchanges (and any
